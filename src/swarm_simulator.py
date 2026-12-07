@@ -101,6 +101,7 @@ class SwarmCoordinator:
         self.agents = {}
         self.missions = {}
         self.task_leases = {}
+        self.step_count = 0
         self._init_default_swarm()
 
     def _init_default_swarm(self):
@@ -110,7 +111,7 @@ class SwarmCoordinator:
             ("USV_RIVER_1", "USV", ["RIVER_MONITORING", "VERIFICATION"], (5, 10), 92.0),
             ("USV_RIVER_2", "USV", ["RIVER_MONITORING"], (12, 10), 85.0),
             ("RELAY_NODE_1", "RELAY", ["DATA_RELAY", "AERIAL_OBSERVATION"], (10, 5), 90.0),
-            ("GROUND_SCOUT_1", "UGV", ["AREA_SURVEILLANCE", "VERIFICATION"], (2, 18), 78.0)
+            ("GROUND_SCOUT_1", "UGV", ["AREA_SURVEILLANCE", "VERIFICATION", "TERRAIN_RECON"], (2, 18), 78.0)
         ]
         for aid, atype, caps, pos, bat in defs:
             self.agents[aid] = Agent(aid, atype, caps, pos, bat)
@@ -206,6 +207,11 @@ class SwarmCoordinator:
                     self.missions[mid]["status"] = "REASSIGNED"
                     self.missions[mid]["assigned_agent_id"] = None
                     reassigned.append(mid)
+                if agent and agent.current_mission == mid:
+                    agent.current_mission = None
+                    agent.planned_path = []
+                    if agent.connectivity == "CONNECTED":
+                        agent.status = "AVAILABLE"
                 del self.task_leases[mid]
 
         return reassigned
@@ -228,6 +234,7 @@ class SwarmCoordinator:
                 del self.task_leases[mission_id]
 
     def step_simulation(self):
+        self.step_count += 1
         moved_agents = []
         completed_missions = []
         for aid, agent in self.agents.items():
@@ -313,7 +320,7 @@ class SwarmCoordinator:
 
     def synchronize_agent(self, agent_id):
         agent = self.agents.get(agent_id)
-        if not agent:
+        if not self.coordinator_active or not agent or agent.connectivity != "CONNECTED":
             return 0
         synced_count = 0
         for ev in agent.event_buffer:

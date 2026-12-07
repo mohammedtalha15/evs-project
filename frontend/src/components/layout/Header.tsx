@@ -36,13 +36,14 @@ export const Header: React.FC = () => {
     { id: 'station' as AnalysisTab, label: 'Station Hydrograph' },
     { id: 'trust' as AnalysisTab, label: 'Model Trust' },
     { id: 'flood' as AnalysisTab, label: 'Flood Intelligence' },
+    { id: 'swarm' as AnalysisTab, label: 'Swarm' },
   ]
 
   return (
     <header className="bg-white px-4 sm:px-8 lg:px-12 py-4 border-b border-black/5 sticky top-0 z-50">
       <div className="max-w-7xl mx-auto flex flex-col md:flex-row items-center justify-end gap-4">
         {/* Minimal Rounded Pill Navigation matching Reference Images 1 & 2 */}
-        <div className="flex flex-wrap items-center gap-2">
+        <nav aria-label="Main navigation" className="flex flex-wrap items-center gap-2">
           {!isCatchmentView ? (
             // Reference Image 1 Pills
             dashboardTabs.map((t) => {
@@ -51,6 +52,7 @@ export const Header: React.FC = () => {
               return (
                 <button
                   key={t.id}
+                  aria-current={isActive ? 'page' : undefined}
                   onClick={() => {
                     if (t.id === 'map') {
                       switchRegionAndEnterMap(region)
@@ -80,6 +82,7 @@ export const Header: React.FC = () => {
                 return (
                   <button
                     key={t.id}
+                    aria-current={isActive ? 'page' : undefined}
                     onClick={() => {
                       if (t.id === 'globe') {
                         setScene('globe')
@@ -154,7 +157,7 @@ export const Header: React.FC = () => {
           >
             <RefreshCw className="w-3.5 h-3.5" />
           </button>
-        </div>
+        </nav>
       </div>
     </header>
   )

@@ -21,18 +21,18 @@ export interface ApiResponse<T> {
   error: { code: string; message: string } | null
 }
 
+export type GridPoint = [x: number, y: number]
+
 export interface SwarmAgent {
   id: string
   name: string
   type: AgentType
-  position: { x: number; y: number; lat: number; lng: number }
-  targetPosition?: { x: number; y: number }
+  position: { x: number; y: number }
+  route: GridPoint[]
   batteryPct: number
   connectivity: AgentConnectivity
   status: AgentStatus
   currentMissionId?: string
-  leaseExpiresAt?: string
-  latencyMs: number
   bufferedEventCount: number
 }
 
@@ -47,9 +47,17 @@ export interface SwarmMission {
   assignedAgentId?: string
   leaseDurationSec: number
   remainingLeaseSec: number
-  createdAt: string
-  updatedAt: string
   details: string
+}
+
+export interface SwarmSnapshot {
+  source: 'backend' | 'browser'
+  stepCount: number
+  gridSize: GridPoint
+  obstacles: GridPoint[]
+  agents: SwarmAgent[]
+  coordinator: CoordinatorState
+  missions: SwarmMission[]
 }
 
 export interface NetworkEventLog {

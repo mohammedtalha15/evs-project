@@ -24,6 +24,7 @@ export const MissionControlView: React.FC = () => {
   const [newPriority, setNewPriority] = useState<MissionPriority>('HIGH')
   const [newDetails, setNewDetails] = useState('')
   const [isSubmitting, setIsSubmitting] = useState(false)
+  const [dispatchError, setDispatchError] = useState('')
 
   const loadData = async () => {
     const res = await SwarmApi.getSwarmState()
@@ -42,17 +43,22 @@ export const MissionControlView: React.FC = () => {
 
   const handleCreateMission = async (e: React.FormEvent) => {
     e.preventDefault()
-    if (!newTitle.trim()) return
+    if (isSubmitting || !newTitle.trim() || !newStation.trim()) return
     setIsSubmitting(true)
+    setDispatchError('')
     try {
-      await SwarmApi.dispatchMission({
-        title: newTitle,
-        stationName: newStation,
+      const result = await SwarmApi.dispatchMission({
+        title: newTitle.trim(),
+        stationName: newStation.trim(),
         stationId: 'IND-MANUAL-01',
         type: newType,
         priority: newPriority,
         details: newDetails || 'Manually allocated emergency surveillance directive.',
       })
+      if (result.status === 'error') {
+        setDispatchError(result.error?.message ?? 'Could not dispatch the mission.')
+        return
+      }
       await loadData()
       setIsModalOpen(false)
       setNewTitle('')
@@ -159,7 +165,10 @@ export const MissionControlView: React.FC = () => {
 
         <div className="flex items-center gap-2">
           <button
-            onClick={() => setIsModalOpen(true)}
+            onClick={() => {
+              setDispatchError('')
+              setIsModalOpen(true)
+            }}
             className="flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-black hover:bg-black/85 text-white text-xs font-bold shadow-xs transition cursor-pointer"
           >
             <PlusCircle className="w-4 h-4" />
@@ -336,11 +345,13 @@ export const MissionControlView: React.FC = () => {
             </div>
 
             <form onSubmit={handleCreateMission} className="space-y-3 text-xs">
+              {dispatchError && <p role="alert" className="rounded-lg bg-rose-50 p-2 text-rose-800">{dispatchError}</p>}
               <div>
                 <label className="font-semibold text-[#19364A] block mb-1">Mission Objective Title</label>
                 <input
                   type="text"
                   required
+                  maxLength={160}
                   placeholder="e.g. Optical Verification of Embankment 4"
                   value={newTitle}
                   onChange={(e) => setNewTitle(e.target.value)}
@@ -391,6 +402,7 @@ export const MissionControlView: React.FC = () => {
                 <label className="font-semibold text-[#19364A] block mb-1">Technical Directive Details</label>
                 <textarea
                   rows={3}
+                  maxLength={1000}
                   placeholder="Specific instructions for sensor telemetry verification..."
                   value={newDetails}
                   onChange={(e) => setNewDetails(e.target.value)}

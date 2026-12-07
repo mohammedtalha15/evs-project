@@ -70,6 +70,7 @@ class SwarmActivationEngine:
             if is_prov and level in ("CRITICAL", "WARNING"):
                 level = "WATCH"
 
+            x, y = self.station_to_grid(st_id)
             if level == "CRITICAL":
                 missions.append({
                     "mission_id": f"MSN-{uuid.uuid4().hex[:6].upper()}",
@@ -82,7 +83,7 @@ class SwarmActivationEngine:
                     "data_quality_status": q_status,
                     "is_simulated": True,
                     "coordinate_frame": "SIMULATED_20X20_GRID",
-                    "target_position": self._station_to_grid(st_id),
+                    "target_position": (x, y),
                     "required_capabilities": ["AERIAL_OBSERVATION", "VERIFICATION"],
                     "estimated_duration_sec": 120,
                     "status": "PENDING"
@@ -98,7 +99,7 @@ class SwarmActivationEngine:
                     "data_quality_status": q_status,
                     "is_simulated": True,
                     "coordinate_frame": "SIMULATED_20X20_GRID",
-                    "target_position": (self._station_to_grid(st_id)[0] + 1, self._station_to_grid(st_id)[1] + 1),
+                    "target_position": (x + 1, y + 1),
                     "required_capabilities": ["TERRAIN_RECON", "AREA_SURVEILLANCE"],
                     "estimated_duration_sec": 180,
                     "status": "PENDING"
@@ -115,7 +116,7 @@ class SwarmActivationEngine:
                     "data_quality_status": q_status,
                     "is_simulated": True,
                     "coordinate_frame": "SIMULATED_20X20_GRID",
-                    "target_position": self._station_to_grid(st_id),
+                    "target_position": (x, y),
                     "required_capabilities": ["RIVER_MONITORING"],
                     "estimated_duration_sec": 150,
                     "status": "PENDING"
@@ -131,7 +132,7 @@ class SwarmActivationEngine:
                     "data_quality_status": q_status,
                     "is_simulated": True,
                     "coordinate_frame": "SIMULATED_20X20_GRID",
-                    "target_position": (self._station_to_grid(st_id)[0] - 1, self._station_to_grid(st_id)[1]),
+                    "target_position": (x - 1, y),
                     "required_capabilities": ["DATA_RELAY"],
                     "estimated_duration_sec": 240,
                     "status": "PENDING"
@@ -148,7 +149,7 @@ class SwarmActivationEngine:
                     "data_quality_status": q_status,
                     "is_simulated": True,
                     "coordinate_frame": "SIMULATED_20X20_GRID",
-                    "target_position": self._station_to_grid(st_id),
+                    "target_position": (x, y),
                     "required_capabilities": ["AERIAL_OBSERVATION"],
                     "estimated_duration_sec": 90,
                     "status": "PENDING"
@@ -156,7 +157,7 @@ class SwarmActivationEngine:
 
         return missions
 
-    def _station_to_grid(self, station_id):
+    def station_to_grid(self, station_id):
         import hashlib
         digest = hashlib.md5(str(station_id).encode("utf-8")).hexdigest()
         h_val = int(digest[:8], 16)

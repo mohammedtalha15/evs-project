@@ -330,8 +330,8 @@ class TestHistoricalReplay(unittest.TestCase):
 
         # 1. Deterministic grid mapping & obstacle avoidance
         for st_id in ["YMN-DEL-ORB-01", "01570500", "01576000", "TEST-STATION-99"]:
-            pos1 = act_engine._station_to_grid(st_id)
-            pos2 = act_engine._station_to_grid(st_id)
+            pos1 = act_engine.station_to_grid(st_id)
+            pos2 = act_engine.station_to_grid(st_id)
             self.assertEqual(pos1, pos2, f"Station mapping must be deterministic for {st_id}")
             self.assertNotIn(pos1, obstacles, f"Position {pos1} collides with obstacle")
             self.assertNotIn((pos1[0] + 1, pos1[1] + 1), obstacles, "Offset position collides with obstacle")

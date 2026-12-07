@@ -1,5 +1,6 @@
 import React, { useEffect, useRef, useState, useCallback } from 'react'
 import * as Cesium from 'cesium'
+import 'cesium/Build/Cesium/Widgets/widgets.css'
 import type { RegionType } from '../../types/data'
 import { FastForward, Navigation, ZoomIn, ZoomOut } from 'lucide-react'
 

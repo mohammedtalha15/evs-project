@@ -1,18 +1,19 @@
-import time
-from fastapi import FastAPI, APIRouter, Body, HTTPException, Query
+from copy import deepcopy
+from typing import Literal
+from uuid import uuid4
+
+from fastapi import FastAPI, APIRouter, HTTPException, Query
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field
 from typing import List, Optional, Dict, Any
 
 from src.swarm_simulator import SwarmCoordinator, run_coordination_comparison
 from src.swarm_activation import SwarmActivationEngine
-from src.risk_engine import FloodRiskEngine
 from src.historical_replay import HistoricalReplayEngine
 
 router = APIRouter(prefix="/api/swarm", tags=["swarm"])
 coordinator = SwarmCoordinator(grid_size=(20, 20), lease_duration_sec=45)
 activation_engine = SwarmActivationEngine()
-risk_engine = FloodRiskEngine()
 replay_engine = HistoricalReplayEngine()
 
 def envelope(data=None, error=None):
@@ -29,6 +30,14 @@ class AgentReconnectRequest(BaseModel):
 class SwarmActivationRequest(BaseModel):
     assessments: Optional[List[Dict[str, Any]]] = None
 
+class MissionRequest(BaseModel):
+    title: str = Field(min_length=1, max_length=160)
+    station_id: str = Field(min_length=1, max_length=80)
+    station_name: str = Field(min_length=1, max_length=160)
+    mission_type: Literal["GAUGE_VERIFY", "WATERWAY_SURVEY", "COMM_RELAY", "SURFACE_EVAL"]
+    priority: Literal["CRITICAL", "HIGH", "MEDIUM", "LOW"]
+    details: str = Field(default="", max_length=1000)
+
 class SwarmStepRequest(BaseModel):
     steps: Optional[int] = Field(default=None, ge=1, le=100)
     steps_count: Optional[int] = Field(default=None, ge=1, le=100)
@@ -40,7 +49,7 @@ class ReplayRunRequest(BaseModel):
     action: Optional[str] = "run"
 
 @router.get("/status")
-def get_swarm_status():
+async def get_swarm_status():
     agents = list(coordinator.agents.values())
     active_count = sum(1 for a in agents if a.status == "ASSIGNED" and a.connectivity == "CONNECTED")
     idle_count = sum(1 for a in agents if a.status in ("AVAILABLE", "IDLE") and a.connectivity == "CONNECTED")
@@ -70,31 +79,8 @@ def get_swarm_status():
         "coordinate_disclaimer": "Agent positions represent a simulated 20x20 discrete mission coordinate frame, not actual geographical latitude/longitude."
     })
 
-@router.get("/agents")
-def get_agents():
-    agents_list = []
-    for a in coordinator.agents.values():
-        agents_list.append({
-            "agent_id": a.agent_id,
-            "agent_type": a.agent_type,
-            "capabilities": sorted(list(a.capabilities)),
-            "position": a.position,
-            "battery": a.battery,
-            "status": a.status,
-            "connectivity": a.connectivity,
-            "current_mission": a.current_mission,
-            "planned_path": a.planned_path,
-            "remaining_steps": max(0, len(a.planned_path) - 1),
-            "coordinate_frame": "SIMULATED_20X20_GRID"
-        })
-    return envelope(agents_list)
-
-@router.get("/agents/{agent_id}")
-def get_agent_detail(agent_id: str):
-    if agent_id not in coordinator.agents:
-        raise HTTPException(status_code=404, detail=f"Agent '{agent_id}' not found.")
-    a = coordinator.agents[agent_id]
-    return envelope({
+def serialize_agent(a):
+    return {
         "agent_id": a.agent_id,
         "agent_type": a.agent_type,
         "capabilities": sorted(list(a.capabilities)),
@@ -103,16 +89,40 @@ def get_agent_detail(agent_id: str):
         "status": a.status,
         "connectivity": a.connectivity,
         "current_mission": a.current_mission,
-        "planned_path": a.planned_path,
+        "planned_path": list(a.planned_path),
         "remaining_steps": max(0, len(a.planned_path) - 1),
         "buffered_events_count": len(a.event_buffer),
         "coordinate_frame": "SIMULATED_20X20_GRID"
+    }
+
+# Keep shared coordinator operations on the event loop. These handlers do not
+# await while reading or mutating the in-memory simulation.
+@router.get("/snapshot")
+async def get_snapshot():
+    return envelope({
+        "coordinator_status": "ONLINE" if coordinator.coordinator_active else "OFFLINE",
+        "step_count": coordinator.step_count,
+        "grid_size": [coordinator.planner.width, coordinator.planner.height],
+        "obstacles": sorted(coordinator.planner.obstacles),
+        "agents": [serialize_agent(a) for a in coordinator.agents.values()],
+        "missions": deepcopy(list(coordinator.missions.values())),
+        "active_leases": deepcopy(coordinator.task_leases),
     })
 
+@router.get("/agents")
+async def get_agents():
+    return envelope([serialize_agent(a) for a in coordinator.agents.values()])
+
+@router.get("/agents/{agent_id}")
+async def get_agent_detail(agent_id: str):
+    if agent_id not in coordinator.agents:
+        raise HTTPException(status_code=404, detail=f"Agent '{agent_id}' not found.")
+    return envelope(serialize_agent(coordinator.agents[agent_id]))
+
 @router.get("/missions")
-def get_missions():
-    missions_list = list(coordinator.missions.values())
-    leases = coordinator.task_leases
+async def get_missions():
+    missions_list = deepcopy(list(coordinator.missions.values()))
+    leases = deepcopy(coordinator.task_leases)
     return envelope({
         "missions": missions_list,
         "active_leases": leases,
@@ -123,8 +133,30 @@ def get_missions():
         "reassigned": sum(1 for m in missions_list if m["status"] == "REASSIGNED")
     })
 
+@router.post("/missions")
+async def dispatch_mission(req: MissionRequest):
+    capabilities = {
+        "GAUGE_VERIFY": ["AERIAL_OBSERVATION", "VERIFICATION"],
+        "WATERWAY_SURVEY": ["RIVER_MONITORING"],
+        "COMM_RELAY": ["DATA_RELAY"],
+        "SURFACE_EVAL": ["AREA_SURVEILLANCE", "TERRAIN_RECON"],
+    }
+    mission = {
+        **req.model_dump(),
+        "mission_id": f"MSN-{uuid4().hex[:6].upper()}",
+        "priority": ("CRITICAL", "HIGH", "MEDIUM", "LOW").index(req.priority) + 1,
+        "target_position": activation_engine.station_to_grid(req.station_id),
+        "required_capabilities": capabilities[req.mission_type],
+        "is_simulated": True,
+        "coordinate_frame": "SIMULATED_20X20_GRID",
+    }
+    coordinator.add_mission(mission)
+    coordinator.check_heartbeats_and_leases(timeout_sec=0)
+    coordinator.allocate_missions()
+    return envelope(deepcopy(mission))
+
 @router.post("/activate")
-def activate_swarm(req: SwarmActivationRequest):
+async def activate_swarm(req: SwarmActivationRequest):
     assessments = req.assessments
     if not assessments:
         assessments = [
@@ -132,8 +164,19 @@ def activate_swarm(req: SwarmActivationRequest):
             {"station_id": "01638500", "discharge_cfs": 45000.0, "risk_level": "WARNING", "data_quality_status": "VALID_OBSERVATION"}
         ]
     activation_res = activation_engine.evaluate_activation(assessments)
-    for m in activation_res["missions"]:
-        coordinator.add_mission(m)
+    coordinator.check_heartbeats_and_leases(timeout_sec=0)
+    queued = {
+        (m.get("station_id"), m.get("mission_type"))
+        for m in coordinator.missions.values()
+        if m["status"] != "COMPLETED"
+    }
+    generated = 0
+    for mission in activation_res["missions"]:
+        key = (mission["station_id"], mission["mission_type"])
+        if key not in queued:
+            coordinator.add_mission(mission)
+            queued.add(key)
+            generated += 1
     allocations = coordinator.allocate_missions(strategy="adaptive")
     for a in coordinator.agents.values():
         if a.connectivity == "CONNECTED" and a.event_buffer:
@@ -143,29 +186,29 @@ def activate_swarm(req: SwarmActivationRequest):
         "critical_count": activation_res["critical_stations"],
         "warning_count": activation_res["warning_stations"],
         "watch_count": activation_res.get("watch_stations", 0),
-        "missions_generated": activation_res["active_missions_generated"],
+        "missions_generated": generated,
         "allocations_made": allocations,
         "swarm_status": coordinator.get_swarm_snapshot()
     })
 
 @router.post("/step")
-def step_simulation(req: Optional[SwarmStepRequest] = None):
+async def step_simulation(req: Optional[SwarmStepRequest] = None):
     steps = 1
     if req:
         if req.steps is not None and req.steps > 0:
             steps = req.steps
         elif req.steps_count is not None and req.steps_count > 0:
             steps = req.steps_count
-    result = None
+    coordinator.check_heartbeats_and_leases(timeout_sec=0)
     for _ in range(steps):
+        coordinator.allocate_missions()
         result = coordinator.step_simulation()
-    if result:
-        result["steps_executed"] = steps
-        result["agents_updated"] = len(result.get("agents", []))
+    result["steps_executed"] = steps
+    result["agents_updated"] = len(result["agents"])
     return envelope(result)
 
 @router.post("/agents/{agent_id}/fail")
-def fail_agent_by_path(agent_id: str):
+async def fail_agent_by_path(agent_id: str):
     if agent_id not in coordinator.agents:
         raise HTTPException(status_code=404, detail=f"Agent '{agent_id}' not found.")
     coordinator.simulate_agent_disconnect(agent_id)
@@ -185,7 +228,7 @@ def fail_agent_by_path(agent_id: str):
     })
 
 @router.post("/agent/disconnect")
-def disconnect_agent(req: AgentDisconnectRequest):
+async def disconnect_agent(req: AgentDisconnectRequest):
     if req.agent_id not in coordinator.agents:
         return envelope(error=f"Agent '{req.agent_id}' not found.")
     coordinator.simulate_agent_disconnect(req.agent_id)
@@ -203,7 +246,7 @@ def disconnect_agent(req: AgentDisconnectRequest):
     })
 
 @router.post("/agent/reconnect")
-def reconnect_agent(req: AgentReconnectRequest):
+async def reconnect_agent(req: AgentReconnectRequest):
     if req.agent_id not in coordinator.agents:
         return envelope(error=f"Agent '{req.agent_id}' not found.")
     coordinator.simulate_agent_reconnect(req.agent_id)
@@ -216,7 +259,7 @@ def reconnect_agent(req: AgentReconnectRequest):
     })
 
 @router.get("/events")
-def get_swarm_events(limit: Optional[int] = Query(default=100, ge=1, le=500)):
+async def get_swarm_events(limit: int = Query(default=100, ge=1, le=500)):
     all_events = list(coordinator.synchronized_event_log)
     seen_ids = {e.get("event_id") for e in all_events if "event_id" in e}
     for agent in coordinator.agents.values():
@@ -235,7 +278,7 @@ def get_swarm_events(limit: Optional[int] = Query(default=100, ge=1, le=500)):
     })
 
 @router.post("/coordinator/fail")
-def fail_coordinator():
+async def fail_coordinator():
     coordinator.simulate_coordinator_failure()
     for aid, agent in coordinator.agents.items():
         if agent.status == "ASSIGNED":
@@ -247,8 +290,9 @@ def fail_coordinator():
     })
 
 @router.post("/coordinator/restore")
-def restore_coordinator():
+async def restore_coordinator():
     coordinator.simulate_coordinator_recovery()
+    coordinator.check_heartbeats_and_leases(timeout_sec=0)
     allocations = coordinator.allocate_missions(strategy="adaptive")
     return envelope({
         "coordinator_status": "ONLINE",
@@ -257,7 +301,7 @@ def restore_coordinator():
     })
 
 @router.post("/reset")
-def reset_simulation():
+async def reset_simulation():
     global coordinator, activation_engine
     coordinator = SwarmCoordinator(grid_size=(20, 20), lease_duration_sec=45)
     activation_engine = SwarmActivationEngine()

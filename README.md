@@ -4,7 +4,7 @@ VEGA-MITI is a unified flood intelligence platform combining machine learning di
 
 ## Architecture
 
-- `src/backend/app.py`: Unified FastAPI application entry point hosting 25 REST endpoints on port 8000.
+- `src/backend/app.py`: Unified FastAPI application entry point for hydrology, Swarm, and historical replay.
 - `src/predict.py` & `src/prediction_service.py`: Dual-configuration river discharge prediction engine (`discharge_cfs`) evaluated under unseen-station generalization.
 - `src/risk_engine.py`: Empirical flood risk classification engine computing station percentiles (P90 WATCH, P95 WARNING, P99 CRITICAL).
 - `src/hydrological_evaluation.py`: Leakage-safe model evaluation benchmarking ML models against 1-day lag persistence and historical mean baselines.
@@ -34,19 +34,33 @@ python -m uvicorn src.backend.app:app --host 127.0.0.1 --port 8000
 ```
 Swagger UI documentation is available at `http://127.0.0.1:8000/docs`.
 
-### 2. Run Hydrological ML Pipeline
+### 2. Open Swarm in the dashboard
+
+```sh
+cd frontend
+npm ci
+npm run dev
+```
+
+Open the Vite URL and select **Swarm → Launch scenario**. Use **Step** or **+5 steps** to move the fleet, then select an agent to disconnect or reconnect it. **Missions** shows the same simulation state.
+
+With FastAPI running, Vite proxies the simulation through `/api`. For separate hosting, set `VITE_API_URL` to the backend's API root (for example, `https://example.com/api`) before building the frontend. Run the in-memory FastAPI simulator with one worker so all requests share the same fleet.
+
+A frontend served without FastAPI starts a browser demo. Demo state is shared across dashboard tabs and lasts until the page reloads. Reload the page after starting FastAPI to connect to the backend simulator.
+
+### 3. Run Hydrological ML Pipeline
 ```powershell
 python run_pipeline.py
 ```
 
-### 3. Run Delta-Swarm Simulation Generator
+### 4. Run Delta-Swarm Simulation Generator
 ```powershell
 python run_delta_swarm.py
 ```
 
 ## Testing
 
-Run the full automated test suite (84 unit and integration tests):
+Run the automated test suite with `httpx` installed. The inference and calibrated-risk tests also require the processed data and model artifacts described in the [data acquisition guide](docs/data_acquisition_guide.md):
 ```powershell
 python -m unittest discover tests
 ```

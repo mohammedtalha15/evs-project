@@ -37,6 +37,7 @@ export const FloodIntelligenceView: React.FC<FloodIntelligenceViewProps> = ({
   const [riskData, setRiskData] = useState<FloodRiskAssessment | null>(null)
   const [loading, setLoading] = useState(true)
   const [dispatchStatus, setDispatchStatus] = useState<string | null>(null)
+  const [dispatchError, setDispatchError] = useState('')
 
   const activeStation = stations.find((s) => s.station_id === selectedStationId) || stations[0]
 
@@ -62,6 +63,7 @@ export const FloodIntelligenceView: React.FC<FloodIntelligenceViewProps> = ({
 
   const handleDispatchSwarm = async () => {
     if (!riskData) return
+    setDispatchError('')
     setDispatchStatus('Dispatching swarm agent...')
     const res = await SwarmApi.dispatchMission({
       title: `Tactical Reconnaissance — ${riskData.stationName}`,
@@ -71,8 +73,11 @@ export const FloodIntelligenceView: React.FC<FloodIntelligenceViewProps> = ({
       priority: riskData.riskLevel === 'CRITICAL' ? 'CRITICAL' : 'HIGH',
       details: `Autonomous verification mission dispatched. Current discharge ${riskData.predictedDischarge} cfs exceeds ${riskData.thresholdSource}.`,
     })
-    if (res.status === 'success') {
-      setDispatchStatus(`Mission ${res.data.id} Dispatched!`)
+    if (res.status === 'error') {
+      setDispatchStatus(null)
+      setDispatchError(res.error?.message ?? 'Could not dispatch the mission.')
+    } else {
+      setDispatchStatus(`Mission ${res.data.id} ${res.data.assignedAgentId ? 'assigned' : 'queued'}.`)
       setTimeout(() => {
         setDispatchStatus(null)
         if (onNavigateToSwarm) onNavigateToSwarm()
@@ -391,6 +396,7 @@ export const FloodIntelligenceView: React.FC<FloodIntelligenceViewProps> = ({
                   <Send className="w-3.5 h-3.5" />
                   <span>{dispatchStatus || 'Dispatch Verification Drone'}</span>
                 </button>
+                {dispatchError && <p role="alert" className="mt-2 text-sm text-rose-800">{dispatchError}</p>}
               </div>
             </div>
           </div>

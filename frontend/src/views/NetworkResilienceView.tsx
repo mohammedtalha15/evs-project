@@ -52,8 +52,8 @@ export const NetworkResilienceView: React.FC = () => {
     const target = connected[Math.floor(Math.random() * connected.length)]
     setActiveAction(`disconnect-${target.id}`)
     try {
-      await SwarmApi.disconnectAgent(target.id)
-      setFeedbackMsg(`Signal loss injected for ${target.name} (${target.id}). Tasks auto-reassigned.`)
+      const result = await SwarmApi.disconnectAgent(target.id)
+      setFeedbackMsg(result.status === 'success' ? `${target.name} disconnected.` : result.error?.message ?? 'Could not disconnect the agent.')
       await loadData()
     } finally {
       setActiveAction(null)
@@ -63,8 +63,8 @@ export const NetworkResilienceView: React.FC = () => {
   const handleFailCoordinator = async () => {
     setActiveAction('fail-coord')
     try {
-      await SwarmApi.failCoordinator()
-      setFeedbackMsg('CENTRAL COORDINATOR FAULT INJECTED. Mesh transitioned to decentralized fallback.')
+      const result = await SwarmApi.failCoordinator()
+      setFeedbackMsg(result.status === 'success' ? 'Coordinator offline. Assigned agents can continue moving along their routes.' : result.error?.message ?? 'Could not fail the coordinator.')
       await loadData()
     } finally {
       setActiveAction(null)
@@ -74,8 +74,8 @@ export const NetworkResilienceView: React.FC = () => {
   const handleRestoreNetwork = async () => {
     setActiveAction('restore-net')
     try {
-      await SwarmApi.restoreNetwork()
-      setFeedbackMsg('Network links & Central Coordinator restored. Buffered events synchronized.')
+      const result = await SwarmApi.restoreNetwork()
+      setFeedbackMsg(result.status === 'success' ? 'Coordinator restored. Buffered events from connected agents synchronized.' : result.error?.message ?? 'Could not restore the coordinator.')
       await loadData()
     } finally {
       setActiveAction(null)
@@ -163,17 +163,17 @@ export const NetworkResilienceView: React.FC = () => {
 
             <div className="mt-4 space-y-2 text-xs text-[#647786]">
               <div className="flex justify-between">
-                <span>Heartbeat Interval:</span>
+                <span>Telemetry refresh interval</span>
                 <span className="font-mono font-bold text-[#19364A]">{coordinator?.heartbeatIntervalMs || 2000}ms</span>
               </div>
               <div className="flex justify-between">
-                <span>Active Consensus Quorum:</span>
+                <span>Connected agents</span>
                 <span className="font-mono font-bold text-[#19364A]">
                   {coordinator?.activeAgents || 0} / {agents.length} nodes
                 </span>
               </div>
               <div className="flex justify-between">
-                <span>Last Vector Clock Sync:</span>
+                <span>Last telemetry refresh</span>
                 <span className="font-mono text-[#647786]">
                   {coordinator ? new Date(coordinator.lastSyncTimestamp).toLocaleTimeString() : 'N/A'}
                 </span>
@@ -221,7 +221,7 @@ export const NetworkResilienceView: React.FC = () => {
                 </div>
                 <h4 className="text-xs font-bold text-[#C94C55] mt-2">Disconnect Agent</h4>
                 <p className="text-[11px] text-[#647786] mt-0.5">
-                  Cuts radio telemetry on a random agent. Triggers automatic lease re-assignment.
+                  Disconnects a random connected agent and tries to reassign its mission.
                 </p>
               </button>
 
@@ -236,7 +236,7 @@ export const NetworkResilienceView: React.FC = () => {
                 </div>
                 <h4 className="text-xs font-bold text-amber-800 mt-2">Fail Coordinator</h4>
                 <p className="text-[11px] text-[#647786] mt-0.5">
-                  Takes central coordinator offline. Forces mesh to decentralized local consensus.
+                  Pauses new assignments while connected agents continue their current routes.
                 </p>
               </button>
 
@@ -249,9 +249,9 @@ export const NetworkResilienceView: React.FC = () => {
                   <Wifi className="w-4 h-4 text-emerald-700" />
                   <span className="text-[10px] font-mono text-emerald-700 font-bold">HEAL MESH</span>
                 </div>
-                <h4 className="text-xs font-bold text-emerald-800 mt-2">Restore Network</h4>
+                <h4 className="text-xs font-bold text-emerald-800 mt-2">Restore Coordinator</h4>
                 <p className="text-[11px] text-[#647786] mt-0.5">
-                  Re-establishes all links, flushes event buffers, and synchronizes clocks.
+                  Resumes assignments and synchronizes events from connected agents.
                 </p>
               </button>
             </div>

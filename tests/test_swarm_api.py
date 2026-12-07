@@ -166,6 +166,61 @@ class TestSwarmAPI(unittest.TestCase):
         self.assertEqual(body["data"]["agents_updated"], 6)
         self.assertEqual(body["data"]["coordinate_frame"], "SIMULATED_20X20_GRID")
 
+    def test_scenario_snapshot_survives_failover_and_reset(self):
+        def snapshot():
+            return self.client.get("/api/swarm/snapshot").json()["data"]
+
+        self.client.post("/api/swarm/reset")
+        try:
+            initial = snapshot()
+            self.assertEqual(initial["step_count"], 0)
+            self.assertFalse(initial["missions"])
+            self.assertEqual(len(initial["obstacles"]), 6)
+
+            activation = self.client.post("/api/swarm/activate", json={}).json()["data"]
+            self.assertEqual(activation["missions_generated"], 4)
+            launched = snapshot()
+            self.assertEqual(len(launched["active_leases"]), 4)
+            self.assertEqual(self.client.post("/api/swarm/activate", json={}).json()["data"]["missions_generated"], 0)
+
+            crest = next(m for m in launched["missions"] if m["mission_type"] == "EMERGENCY_CREST_VERIFICATION")
+            agent_id = crest["assigned_agent_id"]
+            self.client.post("/api/swarm/agent/disconnect", json={"agent_id": agent_id})
+            self.client.post("/api/swarm/agent/reconnect", json={"agent_id": agent_id})
+            recovered = snapshot()
+            original = next(a for a in recovered["agents"] if a["agent_id"] == agent_id)
+            self.assertIsNone(original["current_mission"])
+            self.assertFalse(original["planned_path"])
+            self.assertNotEqual(recovered["active_leases"][crest["mission_id"]]["agent_id"], agent_id)
+
+            self.client.post("/api/swarm/step", json={"steps": 30})
+            finished = snapshot()
+            self.assertEqual(finished["step_count"], 30)
+            self.assertTrue(all(m["status"] == "COMPLETED" for m in finished["missions"]))
+            self.assertFalse(finished["active_leases"])
+        finally:
+            self.client.post("/api/swarm/reset")
+        self.assertEqual(snapshot(), initial)
+
+    def test_dispatch_preserves_mission_details(self):
+        self.client.post("/api/swarm/reset")
+        request = {
+            "title": "Check the relay",
+            "station_id": "01570500",
+            "station_name": "Harrisburg",
+            "mission_type": "COMM_RELAY",
+            "priority": "LOW",
+            "details": "Verify coverage near the gauge.",
+        }
+        try:
+            result = self.client.post("/api/swarm/missions", json=request).json()["data"]
+            self.assertEqual(result["title"], request["title"])
+            self.assertEqual(result["details"], request["details"])
+            self.assertEqual(result["priority"], 4)
+            self.assertEqual(result["assigned_agent_id"], "RELAY_NODE_1")
+        finally:
+            self.client.post("/api/swarm/reset")
+
     def test_get_swarm_events(self):
         resp = self.client.get("/api/swarm/events?limit=5")
         self.assertEqual(resp.status_code, 200)

@@ -1,20 +1,21 @@
-import React from 'react'
+import React, { lazy, Suspense } from 'react'
 import { RiverDataProvider, useRiverData } from './context/RiverDataContext'
 import { Header } from './components/layout/Header'
 import { LoadingState } from './components/common/LoadingState'
 import { ErrorBanner } from './components/common/ErrorBanner'
-import { OverviewView } from './views/OverviewView'
-import { StationDetailPanel } from './components/station/StationDetailPanel'
-import { ModelTrustView } from './views/ModelTrustView'
-import { PeakComparison } from './components/spotlight/PeakComparison'
-import { FloodIntelligenceView } from './views/FloodIntelligenceView'
 import { SwarmCommandView } from './views/SwarmCommandView'
-import { MissionControlView } from './views/MissionControlView'
-import { NetworkResilienceView } from './views/NetworkResilienceView'
-import { EvaluationBenchmarkView } from './views/EvaluationBenchmarkView'
-import { HistoricalReplayView } from './views/HistoricalReplayView'
-import { TacticalGlobe3D } from './components/globe/TacticalGlobe3D'
 import { ArrowUpRight } from 'lucide-react'
+
+const TacticalGlobe3D = lazy(() => import('./components/globe/TacticalGlobe3D'))
+const OverviewView = lazy(() => import('./views/OverviewView').then((view) => ({ default: view.OverviewView })))
+const StationDetailPanel = lazy(() => import('./components/station/StationDetailPanel').then((view) => ({ default: view.StationDetailPanel })))
+const ModelTrustView = lazy(() => import('./views/ModelTrustView').then((view) => ({ default: view.ModelTrustView })))
+const PeakComparison = lazy(() => import('./components/spotlight/PeakComparison').then((view) => ({ default: view.PeakComparison })))
+const FloodIntelligenceView = lazy(() => import('./views/FloodIntelligenceView').then((view) => ({ default: view.FloodIntelligenceView })))
+const MissionControlView = lazy(() => import('./views/MissionControlView').then((view) => ({ default: view.MissionControlView })))
+const NetworkResilienceView = lazy(() => import('./views/NetworkResilienceView').then((view) => ({ default: view.NetworkResilienceView })))
+const EvaluationBenchmarkView = lazy(() => import('./views/EvaluationBenchmarkView').then((view) => ({ default: view.EvaluationBenchmarkView })))
+const HistoricalReplayView = lazy(() => import('./views/HistoricalReplayView').then((view) => ({ default: view.HistoricalReplayView })))
 
 const AppContent: React.FC = () => {
   const {
@@ -29,6 +30,42 @@ const AppContent: React.FC = () => {
     switchRegionAndEnterMap,
     reload,
   } = useRiverData()
+
+  // Fullscreen Globe Mode if explicitly toggled to scene='globe'
+  if (scene === 'globe') {
+    return (
+      <div className="relative w-full h-[calc(100vh-80px)]">
+        <TacticalGlobe3D
+          onSelectRegion={(reg) => {
+            switchRegionAndEnterMap(reg)
+          }}
+          onSkipIntro={() => {
+            setActiveTab('map')
+            setScene('map')
+          }}
+        />
+      </div>
+    )
+  }
+
+  // The simulator and replay have their own data sources.
+  const independentView = {
+    swarm: <SwarmCommandView
+      onNavigateToMissions={() => setActiveTab('missions')}
+      onNavigateToResilience={() => setActiveTab('resilience')}
+    />,
+    missions: <MissionControlView />,
+    replay: <HistoricalReplayView />,
+    resilience: <NetworkResilienceView />,
+    benchmarks: <EvaluationBenchmarkView />,
+  }
+  if (activeTab in independentView) {
+    return (
+      <main className="max-w-7xl mx-auto px-4 sm:px-8 lg:px-12 py-8">
+        {independentView[activeTab as keyof typeof independentView]}
+      </main>
+    )
+  }
 
   if (status.status === 'loading') {
     return <LoadingState />
@@ -48,23 +85,6 @@ const AppContent: React.FC = () => {
   const { data } = status
   const currentStation =
     data.stations.find((s) => s.station_id === selectedStationId) || data.stations[0]
-
-  // Fullscreen Globe Mode if explicitly toggled to scene='globe'
-  if (scene === 'globe') {
-    return (
-      <div className="relative w-full h-[calc(100vh-80px)]">
-        <TacticalGlobe3D
-          onSelectRegion={(reg) => {
-            switchRegionAndEnterMap(reg)
-          }}
-          onSkipIntro={() => {
-            setActiveTab('map')
-            setScene('map')
-          }}
-        />
-      </div>
-    )
-  }
 
   return (
     <main className="max-w-7xl mx-auto px-4 sm:px-8 lg:px-12 py-8">
@@ -238,25 +258,6 @@ const AppContent: React.FC = () => {
         />
       )}
 
-      {/* 7. HISTORICAL REPLAY */}
-      {activeTab === 'replay' && <HistoricalReplayView />}
-
-      {/* 8. SWARM COMMAND VIEW */}
-      {activeTab === 'swarm' && (
-        <SwarmCommandView
-          onNavigateToMissions={() => setActiveTab('missions')}
-          onNavigateToResilience={() => setActiveTab('resilience')}
-        />
-      )}
-
-      {/* 9. MISSIONS */}
-      {activeTab === 'missions' && <MissionControlView />}
-
-      {/* 10. RESILIENCE */}
-      {activeTab === 'resilience' && <NetworkResilienceView />}
-
-      {/* 11. BENCHMARKS */}
-      {activeTab === 'benchmarks' && <EvaluationBenchmarkView />}
     </main>
   )
 }
@@ -267,7 +268,9 @@ export function App() {
       <div className="min-h-screen bg-white text-black flex flex-col font-sans selection:bg-[#2563EB]/20 selection:text-black">
         <Header />
         <div className="flex-1">
-          <AppContent />
+          <Suspense fallback={<LoadingState />}>
+            <AppContent />
+          </Suspense>
         </div>
         <footer className="border-t border-black/10 bg-white py-6 px-6 sm:px-12 text-xs text-black/50">
           <div className="max-w-7xl mx-auto flex flex-col sm:flex-row items-center justify-between gap-3">

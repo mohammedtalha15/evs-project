@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useRef, useMemo, useCallback } from 'react'
+import { API_BASE_URL } from '../api/swarmApi'
 import {
   Play,
   Pause,
@@ -216,7 +217,7 @@ export const HistoricalReplayView: React.FC = () => {
     let active = true
     async function loadCatalog() {
       try {
-        const res = await fetch('/api/swarm/replay/events')
+        const res = await fetch(`${API_BASE_URL}/swarm/replay/events`)
         if (res.ok) {
           const json = await res.json()
           if (active && json.data && json.data.length > 0) {
@@ -252,7 +253,7 @@ export const HistoricalReplayView: React.FC = () => {
 
     // Try backend run endpoint first
     try {
-      const res = await fetch('/api/swarm/replay/run', {
+      const res = await fetch(`${API_BASE_URL}/swarm/replay/run`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ event_id: eventId, action: 'run' }),

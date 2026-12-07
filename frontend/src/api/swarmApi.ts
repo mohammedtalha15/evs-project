@@ -1,118 +1,55 @@
 import type {
   ApiResponse,
-  CoordinatorState,
   FloodRiskAssessment,
+  GridPoint,
   HydrologicalEvaluation,
   NetworkEventLog,
   SwarmAgent,
   SwarmBenchmarkComparison,
   SwarmMission,
+  SwarmSnapshot,
 } from '../types/swarm'
 
-const API_BASE_URL = import.meta.env.VITE_API_URL || '/api'
+import { BrowserSwarm } from './browserSwarm'
 
-let isUsingFallbackSimulation = false
+export const API_BASE_URL = (import.meta.env.VITE_API_URL || '/api').replace(/\/+$/, '')
+const browserSwarm = new BrowserSwarm()
+let initialSnapshot: Promise<ApiResponse<SwarmSnapshot>> | undefined
 
-// Real 6 Agents from VEGA-MITI SwarmCoordinator specification
-const DEFAULT_REAL_AGENTS: SwarmAgent[] = [
-  {
-    id: 'DRONE_AERIAL_1',
-    name: 'Aerial Drone 1 (UAV)',
-    type: 'DRONE_SURVEY',
-    position: { x: 1, y: 1, lat: 28.66, lng: 77.23 },
-    targetPosition: { x: 8, y: 12 },
-    batteryPct: 95,
-    connectivity: 'CONNECTED',
-    status: 'ON_MISSION',
-    currentMissionId: 'MSN-3C4097',
-    leaseExpiresAt: new Date(Date.now() + 45000).toISOString(),
-    latencyMs: 24,
-    bufferedEventCount: 0,
-  },
-  {
-    id: 'DRONE_AERIAL_2',
-    name: 'Aerial Drone 2 (UAV)',
-    type: 'DRONE_SURVEY',
-    position: { x: 18, y: 1, lat: 28.71, lng: 77.24 },
-    targetPosition: { x: 14, y: 16 },
-    batteryPct: 88,
-    connectivity: 'CONNECTED',
-    status: 'ON_MISSION',
-    currentMissionId: 'MSN-5ABD14',
-    leaseExpiresAt: new Date(Date.now() + 45000).toISOString(),
-    latencyMs: 31,
-    bufferedEventCount: 0,
-  },
-  {
-    id: 'USV_RIVER_1',
-    name: 'Surface Vessel 1 (USV)',
-    type: 'ROV_DEPTH',
-    position: { x: 5, y: 10, lat: 28.62, lng: 77.25 },
-    batteryPct: 92,
-    connectivity: 'CONNECTED',
-    status: 'IDLE',
-    latencyMs: 44,
-    bufferedEventCount: 0,
-  },
-  {
-    id: 'USV_RIVER_2',
-    name: 'Surface Vessel 2 (USV)',
-    type: 'ROV_DEPTH',
-    position: { x: 12, y: 10, lat: 28.54, lng: 77.31 },
-    batteryPct: 85,
-    connectivity: 'CONNECTED',
-    status: 'IDLE',
-    latencyMs: 52,
-    bufferedEventCount: 0,
-  },
-  {
-    id: 'RELAY_NODE_1',
-    name: 'Mesh Relay Node 1 (RELAY)',
-    type: 'RELAY_NODE',
-    position: { x: 10, y: 5, lat: 28.64, lng: 77.24 },
-    batteryPct: 90,
-    connectivity: 'CONNECTED',
-    status: 'ON_MISSION',
-    currentMissionId: 'MSN-3C4097',
-    leaseExpiresAt: new Date(Date.now() + 45000).toISOString(),
-    latencyMs: 14,
-    bufferedEventCount: 0,
-  },
-  {
-    id: 'GROUND_SCOUT_1',
-    name: 'Ground Scout 1 (UGV)',
-    type: 'GROUND_SENSOR',
-    position: { x: 2, y: 18, lat: 28.60, lng: 77.22 },
-    batteryPct: 98,
-    connectivity: 'CONNECTED',
-    status: 'IDLE',
-    latencyMs: 18,
-    bufferedEventCount: 0,
-  },
-]
-
-let liveAgents: SwarmAgent[] = [...DEFAULT_REAL_AGENTS]
-
-let liveCoordinator: CoordinatorState = {
-  status: 'HEALTHY',
-  activeAgents: 6,
-  disconnectedAgents: 0,
-  bufferedEventsCount: 0,
-  lastSyncTimestamp: new Date().toISOString(),
-  heartbeatIntervalMs: 2000,
+type BackendAgent = {
+  agent_id: string
+  agent_type: 'UAV' | 'UGV' | 'USV' | 'RELAY'
+  position: GridPoint
+  planned_path: GridPoint[]
+  battery: number
+  connectivity: 'CONNECTED' | 'DISCONNECTED'
+  status: 'AVAILABLE' | 'ASSIGNED' | 'DISCONNECTED'
+  current_mission?: string
+  buffered_events_count: number
 }
 
-let liveMissions: SwarmMission[] = []
+type BackendMission = {
+  mission_id: string
+  mission_type: string
+  station_id: string
+  station_name?: string
+  title?: string
+  details?: string
+  priority: number
+  status: SwarmMission['status']
+  assigned_agent_id?: string
+}
 
-let liveLogs: NetworkEventLog[] = [
-  {
-    id: 'EVT-001',
-    timestamp: new Date(Date.now() - 30000).toISOString(),
-    type: 'SYNC_RESTORED',
-    severity: 'info',
-    message: 'VEGA-MITI Central Coordinator connected to 6 simulated agents on 20x20 grid.',
-  },
-]
+type Lease = { granted_at: number; expires_at: number }
+type BackendSnapshot = {
+  coordinator_status: 'ONLINE' | 'OFFLINE'
+  step_count: number
+  grid_size: GridPoint
+  obstacles: GridPoint[]
+  agents: BackendAgent[]
+  missions: BackendMission[]
+  active_leases: Record<string, Lease>
+}
 
 function normalizeRiskAssessment(raw: any, stationId: string, stationMeta?: any): FloodRiskAssessment {
   const currentDischarge = raw.actual_discharge_cfs ?? raw.currentDischarge ?? raw.flow_value_evaluated_cfs ?? 0
@@ -160,130 +97,149 @@ function normalizeRiskAssessment(raw: any, stationId: string, stationMeta?: any)
   }
 }
 
-function normalizeBackendAgent(raw: any): SwarmAgent {
-  const id = raw.agent_id || raw.id || 'DRONE_AERIAL_1'
-  const pos = Array.isArray(raw.position) ? raw.position : [raw.position?.x ?? 0, raw.position?.y ?? 0]
-  const statusStr = String(raw.status || 'AVAILABLE').toUpperCase()
-  const connStr = String(raw.connectivity || 'CONNECTED').toUpperCase()
-
-  let uiStatus: SwarmAgent['status'] = 'IDLE'
-  if (statusStr === 'ASSIGNED' || statusStr === 'ON_MISSION') uiStatus = 'ON_MISSION'
-  else if (statusStr === 'DISCONNECTED') uiStatus = 'FAULT'
-
-  let uiType: SwarmAgent['type'] = 'DRONE_SURVEY'
-  if (raw.agent_type === 'USV') uiType = 'ROV_DEPTH'
-  else if (raw.agent_type === 'UGV') uiType = 'GROUND_SENSOR'
-  else if (raw.agent_type === 'RELAY') uiType = 'RELAY_NODE'
-
-  let targetPos: { x: number; y: number } | undefined = undefined
-  if (raw.target_position) {
-    if (Array.isArray(raw.target_position)) {
-      targetPos = { x: raw.target_position[0], y: raw.target_position[1] }
-    } else if (typeof raw.target_position === 'object') {
-      targetPos = { x: raw.target_position.x ?? 0, y: raw.target_position.y ?? 0 }
-    }
-  } else if (raw.planned_path && raw.planned_path.length > 0) {
-    const lastPoint = raw.planned_path[raw.planned_path.length - 1]
-    if (typeof lastPoint === 'string') {
-      const parts = lastPoint.split(' ')
-      targetPos = { x: Number(parts[0]) || 0, y: Number(parts[1]) || 0 }
-    } else if (Array.isArray(lastPoint)) {
-      targetPos = { x: lastPoint[0], y: lastPoint[1] }
-    }
-  }
-
+function normalizeBackendAgent(raw: BackendAgent): SwarmAgent {
+  const type = { UAV: 'DRONE_SURVEY', USV: 'ROV_DEPTH', UGV: 'GROUND_SENSOR', RELAY: 'RELAY_NODE' } as const
+  const [x, y] = raw.position
   return {
-    id,
-    name: id.replace(/_/g, ' '),
-    type: uiType,
-    position: { x: Number(pos[0]) || 0, y: Number(pos[1]) || 0, lat: 28.6, lng: 77.2 },
-    targetPosition: targetPos,
-    batteryPct: raw.battery ?? raw.batteryPct ?? 90,
-    connectivity: connStr === 'DISCONNECTED' ? 'DISCONNECTED' : 'CONNECTED',
-    status: uiStatus,
-    currentMissionId: raw.current_mission || raw.currentMissionId || undefined,
-    leaseExpiresAt: new Date(Date.now() + 45000).toISOString(),
-    latencyMs: 25,
-    bufferedEventCount: raw.buffered_events_count || 0,
+    id: raw.agent_id,
+    name: raw.agent_id.toLowerCase().replaceAll('_', ' '),
+    type: type[raw.agent_type],
+    position: { x, y },
+    route: raw.planned_path,
+    batteryPct: raw.battery,
+    connectivity: raw.connectivity,
+    status: raw.connectivity === 'DISCONNECTED' ? 'FAULT' : raw.status === 'ASSIGNED' ? 'ON_MISSION' : 'IDLE',
+    currentMissionId: raw.current_mission ?? undefined,
+    bufferedEventCount: raw.buffered_events_count,
   }
 }
 
-function normalizeBackendMission(raw: any): SwarmMission {
-  const id = raw.mission_id || raw.id || 'MSN-001'
-  const pVal = raw.priority ?? 2
-  let prio: SwarmMission['priority'] = 'MEDIUM'
-  if (pVal === 1 || pVal === 'CRITICAL') prio = 'CRITICAL'
-  else if (pVal === 2 || pVal === 'HIGH') prio = 'HIGH'
-  else if (pVal === 3 || pVal === 'MEDIUM') prio = 'MEDIUM'
-  else prio = 'LOW'
-
-  const stat = String(raw.status || 'PENDING').toUpperCase()
-  let uiStatus: SwarmMission['status'] = 'PENDING'
-  if (stat === 'IN_PROGRESS' || stat === 'ASSIGNED') uiStatus = 'IN_PROGRESS'
-  else if (stat === 'COMPLETED') uiStatus = 'COMPLETED'
-  else if (stat === 'REASSIGNED') uiStatus = 'REASSIGNED'
-
-  const assigned = raw.assigned_agent || raw.assigned_agent_id || raw.assignedAgentId || undefined
-
+function normalizeBackendMission(raw: BackendMission, lease?: Lease): SwarmMission {
+  const automatedTypes: Record<string, SwarmMission['type']> = {
+    DOWNSTREAM_SURVEILLANCE: 'SURFACE_EVAL',
+    SURFACE_FLOW_MONITORING: 'WATERWAY_SURVEY',
+    NETWORK_RELAY_BRIDGE: 'COMM_RELAY',
+    COMM_RELAY: 'COMM_RELAY',
+    WATERWAY_SURVEY: 'WATERWAY_SURVEY',
+    SURFACE_EVAL: 'SURFACE_EVAL',
+  }
+  const priorities = ['CRITICAL', 'HIGH', 'MEDIUM', 'LOW'] as const
+  const name = raw.mission_type.toLowerCase().replaceAll('_', ' ')
   return {
-    id,
-    title: raw.title || `Reach Reconnaissance (${id})`,
-    stationId: String(raw.target_station_id || raw.station_id || '01570500'),
-    stationName: raw.stationName || `Station ${raw.target_station_id || raw.station_id || '01570500'} Reach`,
-    type: 'GAUGE_VERIFY',
-    priority: prio,
-    status: uiStatus,
-    assignedAgentId: assigned,
-    leaseDurationSec: raw.lease_duration_sec || raw.estimated_duration_sec || 45,
-    remainingLeaseSec: raw.remaining_lease_sec || raw.remainingLeaseSec || 40,
-    createdAt: new Date().toISOString(),
-    updatedAt: new Date().toISOString(),
-    details: raw.details || `Autonomous surveillance directed to target reach ${raw.target_station_id || raw.station_id || ''}.`,
+    id: raw.mission_id,
+    title: raw.title ?? name.charAt(0).toUpperCase() + name.slice(1),
+    stationId: raw.station_id,
+    stationName: raw.station_name ?? `Station ${raw.station_id}`,
+    type: automatedTypes[raw.mission_type] ?? 'GAUGE_VERIFY',
+    priority: priorities[raw.priority - 1] ?? 'LOW',
+    status: raw.status,
+    assignedAgentId: raw.assigned_agent_id ?? undefined,
+    leaseDurationSec: lease ? lease.expires_at - lease.granted_at : 0,
+    remainingLeaseSec: lease ? Math.max(0, Math.ceil(lease.expires_at - Date.now() / 1000)) : 0,
+    details: raw.details ?? 'Generated by the simulated high-flow scenario.',
+  }
+}
+
+function success<T>(data: T): ApiResponse<T> {
+  return { status: 'success', data, error: null }
+}
+
+function failure<T>(error: unknown, code: string): ApiResponse<T> {
+  return {
+    status: 'error',
+    data: null as unknown as T,
+    error: { code, message: error instanceof Error ? error.message : String(error) },
   }
 }
 
 async function requestEnvelope<T>(url: string, options?: RequestInit, fallbackData?: () => Promise<T> | T): Promise<ApiResponse<T>> {
   try {
     const res = await fetch(`${API_BASE_URL}${url}`, {
-      headers: { 'Content-Type': 'application/json' },
+      cache: 'no-store',
+      signal: AbortSignal.timeout(5000),
       ...options,
     })
-    if (!res.ok) {
-      throw new Error(`HTTP ${res.status}: ${res.statusText}`)
+    const isJson = res.headers.get('content-type')?.includes('application/json')
+    const json = isJson ? await res.json() : null
+    if (!res.ok || json?.status === 'error') {
+      const detail = json?.error?.message ?? json?.error ?? json?.detail
+      const error = typeof detail === 'string' ? detail : `Request failed (HTTP ${res.status}).`
+      if (fallbackData) return success(await fallbackData())
+      const missingApi = !isJson && (res.status === 404 || res.status === 405 || res.status >= 500)
+      return failure(error, missingApi ? 'UNAVAILABLE' : 'API_ERROR')
     }
-    const json = (await res.json()) as any
-    isUsingFallbackSimulation = false
-    return {
-      status: 'success',
-      data: (json.data !== undefined ? json.data : json) as T,
-      error: null,
+    if (json?.status !== 'success' || json.data == null) {
+      return fallbackData ? success(await fallbackData()) : failure('The Swarm API did not return a simulation response.', 'UNAVAILABLE')
     }
-  } catch (err) {
-    if (fallbackData) {
-      isUsingFallbackSimulation = true
-      const data = await fallbackData()
-      return {
-        status: 'success',
-        data,
-        error: null,
-      }
+    return success(json.data as T)
+  } catch (error) {
+    if (fallbackData) return success(await fallbackData())
+    return failure(error, 'UNAVAILABLE')
+  }
+}
+
+async function readBackendSnapshot(): Promise<ApiResponse<SwarmSnapshot>> {
+  const res = await requestEnvelope<BackendSnapshot>('/swarm/snapshot')
+  if (res.status === 'error') return failure(res.error?.message ?? 'Unable to load the fleet.', res.error?.code ?? 'API_ERROR')
+  const raw = res.data
+  if (!Array.isArray(raw.agents) || !Array.isArray(raw.missions) || !Array.isArray(raw.grid_size) ||
+      !Array.isArray(raw.obstacles) || !raw.active_leases || !Number.isInteger(raw.step_count)) {
+    return failure('The Swarm API returned an invalid snapshot.', 'API_ERROR')
+  }
+
+  const agents = raw.agents.map(normalizeBackendAgent)
+  const connected = agents.filter((agent) => agent.connectivity === 'CONNECTED').length
+  return success({
+    source: 'backend',
+    stepCount: raw.step_count,
+    gridSize: raw.grid_size,
+    obstacles: raw.obstacles,
+    agents,
+    missions: raw.missions.map((mission) => normalizeBackendMission(mission, raw.active_leases[mission.mission_id])),
+    coordinator: {
+      status: raw.coordinator_status === 'ONLINE' ? 'HEALTHY' : 'FAILED',
+      activeAgents: connected,
+      disconnectedAgents: agents.length - connected,
+      bufferedEventsCount: agents.reduce((count, agent) => count + agent.bufferedEventCount, 0),
+      lastSyncTimestamp: new Date().toISOString(),
+      heartbeatIntervalMs: 2000,
+    },
+  })
+}
+
+// Pick one simulator per page session so a transient outage cannot replay a
+// backend command in the browser or replace the user's running demo.
+function initializeSwarm() {
+  initialSnapshot ??= readBackendSnapshot().then((res) => {
+    if (res.error?.code === 'UNAVAILABLE') return success(browserSwarm.snapshot())
+    if (res.status === 'error') initialSnapshot = undefined
+    return res
+  }, () => {
+    initialSnapshot = undefined
+    return failure('The Swarm API returned an invalid snapshot.', 'API_ERROR')
+  })
+  return initialSnapshot
+}
+
+async function swarmCommand<T>(path: string, browserAction: () => T, body?: object): Promise<ApiResponse<T>> {
+  const initial = await initializeSwarm()
+  if (initial.status === 'error') return failure(initial.error?.message ?? 'Unable to load the fleet.', initial.error?.code ?? 'API_ERROR')
+  if (initial.data.source === 'backend') {
+    const options: RequestInit = { method: 'POST' }
+    if (body) {
+      options.headers = { 'Content-Type': 'application/json' }
+      options.body = JSON.stringify(body)
     }
-    return {
-      status: 'error',
-      data: null as unknown as T,
-      error: {
-        code: 'NETWORK_ERROR',
-        message: err instanceof Error ? err.message : 'Unknown communication error',
-      },
-    }
+    return requestEnvelope<T>(path, options)
+  }
+  try {
+    return success(browserAction())
+  } catch (error) {
+    return failure(error, 'DEMO_ERROR')
   }
 }
 
 export const SwarmApi = {
-  isFallbackActive(): boolean {
-    return isUsingFallbackSimulation
-  },
-
   async getFloodRisk(stationId: string, stationMeta?: { name?: string; river?: string; state?: string; lat?: number; lng?: number }): Promise<ApiResponse<FloodRiskAssessment>> {
     const res = await requestEnvelope<any>(`/risk/${stationId}`, undefined, async () => {
       try {
@@ -382,309 +338,63 @@ export const SwarmApi = {
     return res as ApiResponse<FloodRiskAssessment>
   },
 
-  async getSwarmState(): Promise<ApiResponse<{ agents: SwarmAgent[]; coordinator: CoordinatorState; missions: SwarmMission[] }>> {
-    try {
-      const [statusRes, agentsRes, missionsRes] = await Promise.all([
-        fetch(`${API_BASE_URL}/swarm/status`),
-        fetch(`${API_BASE_URL}/swarm/agents`),
-        fetch(`${API_BASE_URL}/swarm/missions`),
-      ])
+  async getSwarmState(): Promise<ApiResponse<SwarmSnapshot>> {
+    const existingSession = initialSnapshot !== undefined
+    const initial = await initializeSwarm()
+    if (initial.status === 'error') return initial
+    if (initial.data.source === 'browser') return success(browserSwarm.snapshot())
+    return existingSession ? readBackendSnapshot() : initial
+  },
 
-      if (statusRes.ok && agentsRes.ok && missionsRes.ok) {
-        const [statusJson, agentsJson, missionsJson] = await Promise.all([
-          statusRes.json(),
-          agentsRes.json(),
-          missionsRes.json(),
-        ])
+  async stepSimulation(steps = 1) {
+    if (!Number.isInteger(steps) || steps < 1 || steps > 100) return failure<{ steps_executed: number }>('Choose between 1 and 100 steps.', 'VALIDATION_ERROR')
+    return swarmCommand<{ steps_executed: number }>('/swarm/step', () => browserSwarm.step(steps), { steps })
+  },
 
-        const rawStatus = statusJson.data !== undefined ? statusJson.data : statusJson
-        const rawAgents = agentsJson.data !== undefined ? agentsJson.data : agentsJson
-        const rawMissionsData = missionsJson.data !== undefined ? missionsJson.data : missionsJson
-        const rawMissionsList = Array.isArray(rawMissionsData)
-          ? rawMissionsData
-          : Array.isArray(rawMissionsData.missions)
-            ? rawMissionsData.missions
-            : []
+  async activateSwarm() {
+    return swarmCommand('/swarm/activate', () => browserSwarm.activate(), {})
+  },
 
-        if (Array.isArray(rawAgents) && rawAgents.length > 0) {
-          liveAgents = rawAgents.map(normalizeBackendAgent)
-        }
-        liveMissions = rawMissionsList.map(normalizeBackendMission)
+  async disconnectAgent(agentId: string) {
+    return swarmCommand('/swarm/agent/disconnect', () => browserSwarm.changeLink(agentId, false), { agent_id: agentId })
+  },
 
-        const connectedAgentsCount = liveAgents.filter((a) => a.connectivity === 'CONNECTED').length
-        const disconnectedAgentsCount = liveAgents.filter((a) => a.connectivity === 'DISCONNECTED').length
+  async reconnectAgent(agentId: string) {
+    return swarmCommand('/swarm/agent/reconnect', () => browserSwarm.changeLink(agentId, true), { agent_id: agentId })
+  },
 
-        liveCoordinator = {
-          status: rawStatus.coordinator_status === 'ONLINE' ? 'HEALTHY' : 'FAILED',
-          activeAgents: rawStatus.active_agents ?? connectedAgentsCount,
-          disconnectedAgents: rawStatus.failed_agents ?? disconnectedAgentsCount,
-          bufferedEventsCount: liveAgents.reduce((sum, a) => sum + (a.bufferedEventCount || 0), 0),
-          lastSyncTimestamp: new Date().toISOString(),
-          heartbeatIntervalMs: 2000,
-        }
+  async failCoordinator() {
+    return swarmCommand('/swarm/coordinator/fail', () => browserSwarm.changeCoordinator(false))
+  },
 
-        isUsingFallbackSimulation = false
-        return {
-          status: 'success',
-          data: {
-            agents: [...liveAgents],
-            coordinator: { ...liveCoordinator },
-            missions: [...liveMissions],
-          },
-          error: null,
-        }
-      }
-    } catch {
-      // Proceed to fallback
-    }
+  async restoreNetwork() {
+    return swarmCommand('/swarm/coordinator/restore', () => browserSwarm.changeCoordinator(true))
+  },
 
-    return requestEnvelope('/swarm/status', undefined, async () => {
-      try {
-        const [stateRes, missionsRes] = await Promise.all([
-          fetch('/data/swarm/swarm_state.json'),
-          fetch('/data/swarm/missions.json'),
-        ])
-        if (stateRes.ok && missionsRes.ok) {
-          const stateData = await stateRes.json()
-          const missionsData = await missionsRes.json()
-
-          if (stateData.agents && stateData.agents.length > 0) {
-            liveAgents = stateData.agents.map(normalizeBackendAgent)
-          }
-          if (Array.isArray(missionsData) && missionsData.length > 0) {
-            liveMissions = missionsData.map(normalizeBackendMission)
-          }
-          liveCoordinator.status = stateData.coordinator_status === 'ONLINE' ? 'HEALTHY' : 'FAILED'
-          liveCoordinator.activeAgents = liveAgents.filter((a) => a.connectivity === 'CONNECTED').length
-          liveCoordinator.disconnectedAgents = liveAgents.length - liveCoordinator.activeAgents
-        }
-      } catch {}
-
-      return {
-        agents: [...liveAgents],
-        coordinator: { ...liveCoordinator },
-        missions: [...liveMissions],
-      }
+  async dispatchMission(mission: Parameters<BrowserSwarm['dispatch']>[0]): Promise<ApiResponse<SwarmMission>> {
+    const initial = await initializeSwarm()
+    if (initial.status === 'error') return failure(initial.error?.message ?? 'Unable to load the fleet.', initial.error?.code ?? 'API_ERROR')
+    if (initial.data.source === 'browser') return success(browserSwarm.dispatch(mission))
+    const res = await requestEnvelope<BackendMission>('/swarm/missions', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        title: mission.title,
+        station_id: mission.stationId,
+        station_name: mission.stationName,
+        mission_type: mission.type,
+        priority: mission.priority,
+        details: mission.details,
+      }),
     })
-  },
-
-  async stepSimulation(steps: number = 1): Promise<ApiResponse<any>> {
-    return requestEnvelope(
-      '/swarm/step',
-      { method: 'POST', body: JSON.stringify({ steps }) },
-      () => {
-        liveAgents = liveAgents.map((a) => {
-          if (a.status === 'ON_MISSION' && a.targetPosition) {
-            const dx = Math.sign(a.targetPosition.x - a.position.x)
-            const dy = Math.sign(a.targetPosition.y - a.position.y)
-            return {
-              ...a,
-              position: {
-                ...a.position,
-                x: a.position.x + dx,
-                y: a.position.y + dy,
-              },
-            }
-          }
-          return a
-        })
-        return { step_status: 'COMPLETED', steps_executed: steps }
-      }
-    )
-  },
-
-  async activateSwarm(assessments?: any[]): Promise<ApiResponse<any>> {
-    return requestEnvelope(
-      '/swarm/activate',
-      {
-        method: 'POST',
-        body: JSON.stringify({
-          assessments: assessments || [
-            { station_id: '01570500', discharge_cfs: 179000.0, risk_level: 'CRITICAL', data_quality_status: 'VALID_OBSERVATION' },
-            { station_id: '01638500', discharge_cfs: 45000.0, risk_level: 'WARNING', data_quality_status: 'VALID_OBSERVATION' },
-          ],
-        }),
-      },
-      () => {
-        liveMissions = [
-          {
-            id: 'MSN-CRIT-01',
-            title: 'Critical Reach Reconnaissance',
-            stationId: '01570500',
-            stationName: 'Susquehanna River at Harrisburg',
-            type: 'GAUGE_VERIFY',
-            priority: 'CRITICAL',
-            status: 'IN_PROGRESS',
-            assignedAgentId: 'DRONE_AERIAL_1',
-            leaseDurationSec: 45,
-            remainingLeaseSec: 45,
-            createdAt: new Date().toISOString(),
-            updatedAt: new Date().toISOString(),
-            details: 'High-priority surveillance triggered by critical flood exceedance.',
-          },
-        ]
-        if (liveAgents[0]) {
-          liveAgents[0].status = 'ON_MISSION'
-          liveAgents[0].currentMissionId = 'MSN-CRIT-01'
-        }
-        return { activation_state: 'CRITICAL', missions_generated: 1 }
-      }
-    )
-  },
-
-  async failAgent(agentId: string): Promise<ApiResponse<any>> {
-    return requestEnvelope(
-      `/swarm/agents/${agentId}/fail`,
-      { method: 'POST' },
-      () => this.disconnectAgent(agentId)
-    )
-  },
-
-  async disconnectAgent(agentId: string): Promise<ApiResponse<SwarmAgent>> {
-    return requestEnvelope<SwarmAgent>(
-      '/swarm/agent/disconnect',
-      { method: 'POST', body: JSON.stringify({ agent_id: agentId }) },
-      () => {
-        const agent = liveAgents.find((a) => a.id === agentId)
-        if (agent) {
-          agent.connectivity = 'DISCONNECTED'
-          agent.status = 'FAULT'
-          agent.bufferedEventCount = 12
-
-          liveLogs.unshift({
-            id: `EVT-${Date.now()}`,
-            timestamp: new Date().toISOString(),
-            type: 'DISCONNECT',
-            severity: 'critical',
-            message: `Heartbeat lost for ${agent.name} (${agentId}). Swarm coordinator initiated task lease recovery.`,
-            agentId,
-          })
-          return { ...agent }
-        }
-        throw new Error(`Agent ${agentId} not found`)
-      }
-    )
-  },
-
-  async reconnectAgent(agentId: string): Promise<ApiResponse<SwarmAgent>> {
-    return requestEnvelope<SwarmAgent>(
-      '/swarm/agent/reconnect',
-      { method: 'POST', body: JSON.stringify({ agent_id: agentId }) },
-      () => {
-        const agent = liveAgents.find((a) => a.id === agentId)
-        if (agent) {
-          const flushedCount = agent.bufferedEventCount
-          agent.connectivity = 'CONNECTED'
-          agent.status = 'IDLE'
-          agent.bufferedEventCount = 0
-
-          liveLogs.unshift({
-            id: `EVT-${Date.now()}`,
-            timestamp: new Date().toISOString(),
-            type: 'BUFFER_FLUSH',
-            severity: 'info',
-            message: `Agent ${agentId} reconnected. Flushed ${flushedCount} buffered telemetry events to coordinator.`,
-            agentId,
-          })
-          return { ...agent }
-        }
-        throw new Error(`Agent ${agentId} not found`)
-      }
-    )
-  },
-
-  async failCoordinator(): Promise<ApiResponse<CoordinatorState>> {
-    return requestEnvelope<CoordinatorState>(
-      '/swarm/coordinator/fail',
-      { method: 'POST' },
-      () => {
-        liveCoordinator.status = 'FAILED'
-        liveAgents.forEach((a) => {
-          a.bufferedEventCount += 8
-        })
-        liveLogs.unshift({
-          id: `EVT-${Date.now()}`,
-          timestamp: new Date().toISOString(),
-          type: 'COORDINATOR_FAIL',
-          severity: 'critical',
-          message: 'CENTRAL COORDINATOR FAULT INJECTED. Swarm transitioned to decentralized peer consensus mode.',
-        })
-        return { ...liveCoordinator }
-      }
-    )
-  },
-
-  async restoreNetwork(): Promise<ApiResponse<CoordinatorState>> {
-    return requestEnvelope<CoordinatorState>(
-      '/swarm/coordinator/restore',
-      { method: 'POST' },
-      () => {
-        liveCoordinator.status = 'HEALTHY'
-        liveAgents.forEach((a) => {
-          a.connectivity = 'CONNECTED'
-          a.bufferedEventCount = 0
-          if (a.status === 'FAULT') a.status = 'IDLE'
-        })
-        liveCoordinator.activeAgents = liveAgents.length
-        liveCoordinator.disconnectedAgents = 0
-        liveCoordinator.lastSyncTimestamp = new Date().toISOString()
-
-        liveLogs.unshift({
-          id: `EVT-${Date.now()}`,
-          timestamp: new Date().toISOString(),
-          type: 'SYNC_RESTORED',
-          severity: 'info',
-          message: 'Network and Coordinator fully restored. Vector clocks synchronized across all agents.',
-        })
-        return { ...liveCoordinator }
-      }
-    )
-  },
-
-  async dispatchMission(mission: Partial<SwarmMission>): Promise<ApiResponse<SwarmMission>> {
-    return requestEnvelope<SwarmMission>(
-      '/swarm/activate',
-      {
-        method: 'POST',
-        body: JSON.stringify({
-          assessments: [
-            {
-              station_id: mission.stationId || '01570500',
-              discharge_cfs: 35000,
-              risk_level: mission.priority === 'CRITICAL' ? 'CRITICAL' : 'WARNING',
-            },
-          ],
-        }),
-      },
-      () => {
-        const availableAgent = liveAgents.find((a) => a.connectivity === 'CONNECTED' && a.status === 'IDLE')
-        const newMission: SwarmMission = {
-          id: `MSN-${Math.floor(100 + Math.random() * 900)}`,
-          title: mission.title || 'Dynamic Catchment Reconnaissance',
-          stationId: mission.stationId || '01570500',
-          stationName: mission.stationName || 'Gauging Reach',
-          type: mission.type || 'GAUGE_VERIFY',
-          priority: mission.priority || 'HIGH',
-          status: availableAgent ? 'IN_PROGRESS' : 'PENDING',
-          assignedAgentId: availableAgent ? availableAgent.id : undefined,
-          leaseDurationSec: 60,
-          remainingLeaseSec: 60,
-          createdAt: new Date().toISOString(),
-          updatedAt: new Date().toISOString(),
-          details: mission.details || 'Autonomously dispatched in response to elevated discharge anomaly.',
-        }
-        if (availableAgent) {
-          availableAgent.status = 'ON_MISSION'
-          availableAgent.currentMissionId = newMission.id
-        }
-        liveMissions.unshift(newMission)
-        return newMission
-      }
-    )
+    if (res.status === 'error') return failure(res.error?.message ?? 'Mission dispatch failed.', res.error?.code ?? 'API_ERROR')
+    return success(normalizeBackendMission(res.data))
   },
 
   async getNetworkEventLogs(): Promise<ApiResponse<NetworkEventLog[]>> {
-    const res = await requestEnvelope<any>('/swarm/events', undefined, () => [...liveLogs])
+    const initial = await initializeSwarm()
+    if (initial.data?.source === 'browser') return success(browserSwarm.events())
+    const res = await requestEnvelope<any>('/swarm/events')
     if (res.status === 'success' && res.data) {
       const rawEvents = Array.isArray(res.data)
         ? res.data
@@ -730,7 +440,7 @@ export const SwarmApi = {
       })
       return {
         ...res,
-        data: mapped.length > 0 ? mapped : [...liveLogs],
+        data: mapped,
       }
     }
     return res as ApiResponse<NetworkEventLog[]>
@@ -885,29 +595,7 @@ export const SwarmApi = {
     return res as ApiResponse<SwarmBenchmarkComparison>
   },
 
-  async resetSimulation(): Promise<ApiResponse<{ reset_status: string; simulation_state: string }>> {
-    return requestEnvelope(
-      '/swarm/reset',
-      { method: 'POST' },
-      () => {
-        liveAgents = [...DEFAULT_REAL_AGENTS.map((a) => ({ ...a }))]
-        liveCoordinator = {
-          status: 'HEALTHY',
-          activeAgents: liveAgents.filter((a) => a.connectivity === 'CONNECTED').length,
-          disconnectedAgents: 0,
-          bufferedEventsCount: 0,
-          lastSyncTimestamp: new Date().toISOString(),
-          heartbeatIntervalMs: 5000,
-        }
-        liveLogs.unshift({
-          id: `EVT-${Date.now()}`,
-          timestamp: new Date().toISOString(),
-          type: 'SYNC_RESTORED',
-          severity: 'info',
-          message: 'Swarm simulation reset to initial baseline state (20x20 grid).',
-        })
-        return { reset_status: 'COMPLETED', simulation_state: 'NORMAL' }
-      }
-    )
+  async resetSimulation() {
+    return swarmCommand('/swarm/reset', () => browserSwarm.reset())
   },
 }

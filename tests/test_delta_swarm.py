@@ -70,7 +70,9 @@ class TestDeltaSwarm(unittest.TestCase):
         self.assertFalse(coordinator.coordinator_active)
 
         coordinator.agents["USV_RIVER_1"].record_event("SURFACE_VELOCITY_CHECK", {"velocity": 1.9})
+        coordinator.step_simulation()
         self.assertEqual(len(coordinator.agents["USV_RIVER_1"].event_buffer), 1)
+        self.assertFalse(coordinator.synchronized_event_log)
 
         coordinator.simulate_coordinator_recovery()
         self.assertTrue(coordinator.coordinator_active)
